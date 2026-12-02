@@ -1049,32 +1049,28 @@ TEST_F(StateControlJsonRpcFixture, JsonRpc_StateChangedEventFiredOnTransition)
 
     std::mutex mtx;
     std::condition_variable cv;
-    string receivedState;
-    bool eventFired = false;
+    bool resumedEventFired = false;
 
     const uint32_t subResult = link->Subscribe(
         "statecontrol::statechanged",
         [&](const string& /*designator*/, const string& /*index*/, const string& params) {
+            // A late SUSPENDED event from the setup transition may still arrive
+            if (params.find("Resumed") == string::npos) {
+                return;
+            }
+
             std::lock_guard<std::mutex> lock(mtx);
-            receivedState = params;
-            eventFired = true;
+            resumedEventFired = true;
             cv.notify_one();
         });
     ASSERT_EQ(subResult, Core::ERROR_NONE) << "Subscribe to statecontrol::statechanged failed";
-
     string response;
-    link->Invoke("statecontrol::request", R"({"state":"resume"})", response);
-
+    ASSERT_EQ(link->Invoke("statecontrol::request", R"({"state":"resume"})", response), Core::ERROR_NONE) << "request(resume) failed";
     {
         std::unique_lock<std::mutex> lock(mtx);
-        const bool received = cv.wait_for(lock, std::chrono::milliseconds(2000),
-            [&] { return eventFired; });
-        EXPECT_TRUE(received) << "statecontrol::statechanged event not received within timeout";
-        EXPECT_NE(receivedState.find("Resumed"), string::npos)
-            << "statecontrol::statechanged event must carry 'Resumed', got: " << receivedState;
+        EXPECT_TRUE(cv.wait_for(lock, kStateTimeout, [&] { return resumedEventFired; })) << "Resumed statecontrol::statechanged event not received within timeout";
     }
-
-    link->Unsubscribe("statecontrol::statechanged");
+    EXPECT_EQ(link->Unsubscribe("statecontrol::statechanged"), Core::ERROR_NONE) << "Unsubscribe from statecontrol::statechanged failed";
 }
 
 TEST_F(StateControlJsonRpcFixture, JsonRpc_NoEventAfterUnsubscribe)
@@ -1087,24 +1083,30 @@ TEST_F(StateControlJsonRpcFixture, JsonRpc_NoEventAfterUnsubscribe)
 
     std::mutex mtx;
     std::condition_variable cv;
-    bool eventFired = false;
+    bool suspendedEventFired = false;
 
-    link->Subscribe("statecontrol::statechanged",
-        [&](const string& /*designator*/, const string& /*index*/, const string& /*params*/) {
+    const uint32_t subResult = link->Subscribe(
+        "statecontrol::statechanged",
+        [&](const string& /*designator*/, const string& /*index*/, const string& params) {
+            // A late RESUMED event from the setup transition may still arrive
+            if (params.find("Suspended") == string::npos) {
+                return;
+            }
+
             std::lock_guard<std::mutex> lock(mtx);
-            eventFired = true;
+            suspendedEventFired = true;
             cv.notify_one();
         });
-
-    link->Unsubscribe("statecontrol::statechanged");
+    ASSERT_EQ(subResult, Core::ERROR_NONE) << "Subscribe to statecontrol::statechanged failed";
+    ASSERT_EQ(link->Unsubscribe("statecontrol::statechanged"), Core::ERROR_NONE) << "Unsubscribe from statecontrol::statechanged failed";
 
     string response;
-    link->Invoke("statecontrol::request", R"({"state":"suspend"})", response);
-    WaitForState(_stateControl, PluginHost::IStateControl::SUSPENDED);
+    ASSERT_EQ(link->Invoke("statecontrol::request", R"({"state":"suspend"})", response), Core::ERROR_NONE) << "request(suspend) failed";
+    ASSERT_TRUE(WaitForState(_stateControl, PluginHost::IStateControl::SUSPENDED));
 
     std::unique_lock<std::mutex> lock(mtx);
     const bool received = cv.wait_for(lock, std::chrono::milliseconds(300),
-        [&] { return eventFired; });
+        [&] { return suspendedEventFired; });
     EXPECT_FALSE(received) << "stateChanged event must not fire after Unsubscribe";
 }
 
