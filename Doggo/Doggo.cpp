@@ -63,7 +63,7 @@ namespace Plugin {
 
             if (!ret) {
                 if (config.Interval.Value() > 0) {
-                    int timeout(config.Interval.Value() + config.Margin.Value()); // Add some margin to the reset timeout.
+                    int timeout(config.Interval.Value() - config.Margin.Value()); // Add some margin to the reset timeout.
                     ret = ioctl(_watchdogFd, WDIOC_SETTIMEOUT, &timeout);
 
                     Feed(); // Start feeding the dog.

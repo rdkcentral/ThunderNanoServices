@@ -107,7 +107,7 @@ namespace Plugin {
                     parameters.emplace_back(_T("platform"), config.Platform.Value());
                 }
                 if (config.Country.IsSet() && !config.Country.Value().empty()) {
-                    parameters.emplace_back(_T("country"), config.Country.Value());
+                    parameters.emplace_back(_T("country"), config.Platform.Value());
                 }
                 if (config.Type.IsSet() && !config.Type.Value().empty()) {
                     parameters.emplace_back(_T("type"), config.Type.Value());
