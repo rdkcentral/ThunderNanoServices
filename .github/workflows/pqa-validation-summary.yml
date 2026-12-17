@@ -37,10 +37,13 @@ permissions:
 jobs:
   summarize:
     if: >-
-      contains(github.event.pull_request.labels.*.name, 'wontfix') && (
+      contains(github.event.pull_request.labels.*.name, 'wontfix') &&
+      (github.event.action != 'review_requested' ||
+      contains(fromJSON('["copilot-pull-request-reviewer", "copilot-pull-request-reviewer[bot]", "Copilot", "Copilot[bot]"]'), github.event.requested_reviewer.login)) && (
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository))
-    # A newer push or review request replaces the previous wait.
+    # A newer push or Copilot review request replaces the previous wait. Review requests for people are
+    # ignored above, so they cannot cancel a wait that is in progress.
     concurrency:
       group: pqa-validation-${{ github.event.pull_request.number }}
       cancel-in-progress: true
@@ -207,7 +210,7 @@ jobs:
               const lines = c.body.slice(m.index + m[0].length)
                 .replace(/\s+(\**\s*(?:fix|solution)\s*:\s*\**)/gi, '\n$1')
                 .split('\n').map((l) => l.trim()).filter((l) => l && !/^refer/i.test(l));
-              const fixRe = /^\**\s*(fix|solution)\s*:?\s*\**\s*:?\s*/i;
+              const fixRe = /^\**\s*(fix|solution)\s*\**\s*:\s*\**\s*/i;
               const fixLine = lines.find((l) => fixRe.test(l));
               const desc = lines.find((l) => !fixRe.test(l)) || '';
               let issue = desc;
@@ -265,7 +268,7 @@ jobs:
 
             // Plugins touched by this pull request, so clean plugins are listed as passing.
             const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
-            const plugins = new Set(files.filter((f) => f.status !== 'removed').map((f) => pluginRoot(f.filename)).filter(Boolean));
+            const plugins = new Set(files.map((f) => pluginRoot(f.filename)).filter(Boolean));
             table.forEach((f) => plugins.add(f.plugin));
 
             let body = `${marker}\n## 🧪 PQA Validation – Thunder PluginQualityAdvisor\n\n`;
@@ -276,7 +279,7 @@ jobs:
               for (const p of [...plugins].sort()) {
                 const n = (s) => table.filter((f) => f.plugin === p && f.severity === s).length;
                 const v = n('Violation'), w = n('Warning'), s = n('Suggestion');
-                const result = v ? '❌ Fail' : (w || s) ? '⚠️ Warnings only' : '✅ Pass';
+                const result = v ? '❌ Fail' : (w || s) ? '⚠️ Warnings only' : '⚪ No PQA findings';
                 body += `| \`${cell(p)}\` | ${result} | ${v} | ${w} | ${s} |\n`;
               }
               if (table.length) {
@@ -305,9 +308,16 @@ jobs:
               + `<!-- pqa-data:${pqaData} -->\n`;
 
             // A table written before findings were stored in the comment cannot be merged; if no PQA inline
-            // comments are left for the same commit, keep it instead of replacing it with an empty "Pass".
+            // comments are left for the same commit, keep it instead of replacing it with an empty table.
             if (!findings.length && sameCommit && !dataRe.test(existing.body) && existing.body.includes('| Severity |')) {
               core.info('No PQA inline comments left for this commit; keeping the existing table.');
+              return;
+            }
+
+            // A re-run for an older commit must not overwrite the summary of a newer commit.
+            const { data: currentPull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            if (currentPull.head.sha !== headSha) {
+              core.info(`The pull request has moved on to ${currentPull.head.sha.slice(0, 7)}; not posting the summary for ${headSha.slice(0, 7)}.`);
               return;
             }
 
