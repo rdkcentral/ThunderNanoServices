@@ -1,0 +1,329 @@
+name: PQA Validation Summary
+
+# Posts a separate "PQA Validation" comment on the pull request after Copilot code review finishes.
+# Copilot code review applies the Thunder PluginQualityAdvisor rules (review steps in rdkcentral/ThunderTools,
+# PluginQualityAdvisor/skills/code-review/SKILL.md) and
+# leaves inline comments that start with "PQA [Severity] rule_NN"; this workflow collects the open ones
+# and summarizes them. Copilot's other (general) review comments are listed in a separate section of the
+# same comment and stay inline. It calls no AI model and needs no secrets.
+#
+# It is triggered by pull request events from people (open, push, requesting Copilot as reviewer), not
+# by Copilot's review itself, so GitHub never asks for "Approve and run". It then waits for Copilot's
+# review of the current commit before summarizing.
+#
+# It runs only when the pull request has the `wontfix` label. Without the label Copilot does only a
+# general code review (see .github/copilot-instructions.md), so there are no PQA findings to summarize.
+# After adding the label, push a commit or request a Copilot review again to get a PQA review.
+#
+# Same-repository pull requests run on `pull_request`. Pull requests from forks get a read-only token
+# there, so they run on `pull_request_target` instead, which uses the base repository's token and the
+# workflow from the base branch. The pull request's code is never checked out or executed: plugin
+# folders are found through the GitHub API.
+
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, review_requested]
+  pull_request_target:
+    types: [opened, reopened, synchronize, review_requested]
+
+permissions:
+  # The workflow only reads the review comments and writes its own summary comment.
+  # No pull request code is checked out or run by this workflow.
+  contents: read
+  pull-requests: write
+  actions: read
+
+jobs:
+  summarize:
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'wontfix') &&
+      (github.event.action != 'review_requested' ||
+      contains(fromJSON('["copilot-pull-request-reviewer", "copilot-pull-request-reviewer[bot]", "Copilot", "Copilot[bot]"]'), github.event.requested_reviewer.login)) && (
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository))
+    # A newer push or Copilot review request replaces the previous wait. Review requests for people are
+    # ignored above, so they cannot cancel a wait that is in progress.
+    concurrency:
+      group: pqa-validation-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Wait for Copilot code review of this commit
+        id: wait
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const number = context.payload.pull_request.number;
+            const headSha = context.payload.pull_request.head.sha;
+            const isCopilot = (login) => /^(copilot-pull-request-reviewer|Copilot)(\[bot\])?$/.test(login || '');
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+            const deadline = Date.now() + 25 * 60 * 1000;
+            // Copilot does not always appear in the requested-reviewer list, and its review run can start
+            // a little after the pull request event, so allow a short grace period before giving up.
+            const startGrace = Date.now() + 3 * 60 * 1000;
+            const requestedNow = context.payload.action === 'review_requested'
+              && isCopilot(context.payload.requested_reviewer && context.payload.requested_reviewer.login);
+
+            // Copilot code review runs as a GitHub Actions run named "Running Copilot Code Review".
+            const copilotRunActive = async () => {
+              const { data } = await github.rest.actions.listWorkflowRunsForRepo({ owner, repo, head_sha: headSha, per_page: 50 });
+              return data.workflow_runs.some((r) => /copilot code review/i.test(r.name || '') && r.status !== 'completed');
+            };
+
+            // When Copilot is re-requested on a commit it already reviewed, the older review must not count:
+            // only a review submitted after this run was triggered does.
+            const { data: thisRun } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: context.runId });
+            const since = requestedNow ? Date.parse(thisRun.created_at) : 0;
+
+            while (true) {
+              const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
+              const reviewed = reviews.some((r) => isCopilot(r.user && r.user.login) && r.commit_id === headSha
+                && Date.parse(r.submitted_at || 0) >= since);
+              // A review of this commit may already exist while a newer Copilot review is still running.
+              const running = await copilotRunActive();
+              if (reviewed && !running) {
+                core.info('Copilot has reviewed this commit.');
+                core.setOutput('reviewed', 'true');
+                return;
+              }
+              const { data: requested } = await github.rest.pulls.listRequestedReviewers({ owner, repo, pull_number: number });
+              const pending = requestedNow
+                || requested.users.some((u) => isCopilot(u.login))
+                || running;
+              if (!pending && Date.now() > startGrace) {
+                core.info('No Copilot code review is pending for this commit; nothing to summarize.');
+                core.setOutput('reviewed', 'false');
+                return;
+              }
+              if (Date.now() > deadline) {
+                core.warning('Timed out waiting for Copilot code review.');
+                core.setOutput('reviewed', 'false');
+                return;
+              }
+              core.info('Waiting for Copilot code review...');
+              await sleep(20000);
+            }
+
+      - name: Post PQA Validation comment
+        if: steps.wait.outputs.reviewed == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const path = require('path');
+            const marker = '<!-- pqa-validation-summary -->';
+            const { owner, repo } = context.repo;
+            const number = context.payload.pull_request.number;
+            const headSha = context.payload.pull_request.head.sha;
+
+            // Copilot review threads. The inline comments are only read; they stay on the code as they are.
+            const threads = [];
+            let cursor = null;
+            do {
+              const res = await github.graphql(`
+                query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+                  repository(owner: $owner, name: $repo) {
+                    pullRequest(number: $number) {
+                      reviewThreads(first: 100, after: $cursor) {
+                        pageInfo { hasNextPage endCursor }
+                        nodes {
+                          id
+                          isResolved
+                          isOutdated
+                          resolvedBy { login }
+                          path
+                          line
+                          originalLine
+                          comments(first: 1) { nodes { id body url author { login __typename } } }
+                        }
+                      }
+                    }
+                  }
+                }`, { owner, repo, number, cursor });
+              const page = res.repository.pullRequest.reviewThreads;
+              threads.push(...page.nodes);
+              cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+            } while (cursor);
+
+            // Accepts "**PQA [Violation] rule_07 – Name**" and "**[Violation] PQA rule_07 – Name**".
+            const header = /^\s*\*\*\s*(?:PQA\s*)?\[?\s*(Violation|Warning|Suggestion)\s*\]?\s*(?:PQA\s*)?(rule_\d+)\s*[–—-]\s*(.+?)\s*\*\*/i;
+            const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+            const order = { Violation: 0, Warning: 1, Suggestion: 2 };
+
+            // A plugin is the outermost folder that contains Module.h, read from the head commit's tree
+            // through the API (fork commits are available in the base repository; nothing is checked out).
+            // Interface definition folders (e.g. interfaces/) also have a Module.h but are not plugins.
+            const { data: tree } = await github.rest.git.getTree({ owner, repo, tree_sha: headSha, recursive: 'true' });
+            const moduleDirs = new Set(tree.tree
+              .filter((e) => e.type === 'blob' && path.posix.basename(e.path) === 'Module.h')
+              .map((e) => path.posix.dirname(e.path))
+              .filter((d) => !/(^|\/)interfaces$/i.test(d)));
+            if (tree.truncated) core.warning('Repository tree is truncated; some plugin folders may not be detected.');
+            const pluginRoot = (file) => {
+              let root = null;
+              let dir = path.posix.dirname(file);
+              while (true) {
+                if (moduleDirs.has(dir)) root = dir;
+                if (dir === '.' || dir === '/' || dir === '') break;
+                dir = path.posix.dirname(dir);
+              }
+              return root;
+            };
+
+            const findings = [];
+            // Copilot's other (non-PQA) review comments, listed in their own section; they stay inline.
+            const general = [];
+            for (const t of threads) {
+              const c = t.comments.nodes[0];
+              if (!c || t.isOutdated) continue;
+              // Threads collapsed by earlier versions of this workflow still count; threads resolved by a person do not.
+              const resolvedByWorkflow = t.isResolved && t.resolvedBy && /^github-actions(\[bot\])?$/.test(t.resolvedBy.login);
+              if (t.isResolved && !resolvedByWorkflow) continue;
+              // Only the Copilot code review bot (exact login, never a user account such as "copilot-fan").
+              const author = c.author || {};
+              if (author.__typename === 'User' || !/^(copilot-pull-request-reviewer|Copilot)(\[bot\])?$/.test(author.login || '')) continue;
+              const m = header.exec(c.body || '');
+              if (!m) {
+                if (t.isResolved) continue;
+                // First line of real text: skip code fences, drop heading/quote/list markers and bold/italic
+                // asterisks, but keep `code` spans and underscores in names such as ERROR_UNKNOWN_KEY.
+                let inFence = false;
+                const text = (c.body || '').split('\n').map((l) => l.trim())
+                  .filter((l) => { if (/^```/.test(l)) { inFence = !inFence; return false; } return l && !inFence; })
+                  .map((l) => l.replace(/^(?:[#>]+|[-*+]\s+)\s*/, '').replace(/\*{1,3}([^*]+)\*{1,3}/g, '$1').trim())
+                  .filter(Boolean)[0] || '';
+                let short = text.length > 220 ? text.slice(0, 219).trimEnd() : text;
+                // Do not leave a `code` span open when the text is cut short.
+                if (short !== text && (short.match(/`/g) || []).length % 2) short += '`';
+                const gLine = t.line || t.originalLine;
+                general.push({ path: t.path, line: gLine, url: c.url,
+                  text: short !== text ? short + '…' : short });
+                continue;
+              }
+              const severity = m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
+              // Issue = first description line; Solution = a "Fix:" line if present, otherwise the part
+              // after the first "; " in the description (Copilot usually writes "problem; fix").
+              // Read everything after the bold title, which Copilot sometimes follows with the description
+              // on the same line, and split a "Fix:" that is written in the middle of a line onto its own line.
+              const lines = c.body.slice(m.index + m[0].length)
+                .replace(/\s+(\**\s*(?:fix|solution)\s*:\s*\**)/gi, '\n$1')
+                .split('\n').map((l) => l.trim()).filter((l) => l && !/^refer/i.test(l));
+              const fixRe = /^\**\s*(fix|solution)\s*\**\s*:\s*\**\s*/i;
+              const fixLine = lines.find((l) => fixRe.test(l));
+              const desc = lines.find((l) => !fixRe.test(l)) || '';
+              let issue = desc;
+              let solution = fixLine ? fixLine.replace(fixRe, '') : '';
+              if (!solution) {
+                const i = desc.indexOf('; ');
+                if (i > 0) { issue = desc.slice(0, i); solution = desc.slice(i + 2); }
+              }
+              const clip = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+              const line = t.line || t.originalLine;
+              findings.push({
+                severity, rule: m[2], name: m[3].replace(/\s*\(Plugin Quality Advisor\)\s*$/i, '') + ' (Plugin Quality Advisor)', path: t.path, line,
+                // Link to the code itself, so the table stays valid even if an inline comment is removed.
+                url: `https://github.com/${owner}/${repo}/blob/${headSha}/${t.path}#L${line}`,
+                issue: clip(issue, 220), solution: clip(solution, 220) || '—',
+                plugin: pluginRoot(t.path) || '(outside plugin folders)',
+                commentId: c.id,
+              });
+            }
+
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const existing = comments.find((c) => c.user && c.user.type === 'Bot'
+              && c.user.login === 'github-actions[bot]' && c.body && c.body.includes(marker));
+            const sameCommit = !!existing && existing.body.includes(`commit ${headSha.slice(0, 7)}`);
+
+            // The table's findings are also stored in the comment (hidden), so a re-run for the same commit
+            // keeps findings whose inline comments are gone, even when other PQA comments remain.
+            const dataRe = /<!-- pqa-data:([A-Za-z0-9+/=]*) -->/;
+            let carried = [];
+            if (sameCommit) {
+              const m = dataRe.exec(existing.body);
+              if (m) {
+                try { carried = JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')); } catch (e) { carried = []; }
+              }
+            }
+            // A finding whose comment still exists is decided by its current state (it may have been resolved).
+            const liveComments = new Set(threads.flatMap((t) => t.comments.nodes.map((c) => c.id)));
+
+            // Each finding once: Copilot can raise the same rule on the same line again on a re-review.
+            const unique = new Map();
+            const duplicates = [];
+            for (const f of findings) {
+              const key = `${f.rule}|${f.path}|${f.line}`;
+              if (unique.has(key)) duplicates.push(f); else unique.set(key, f);
+            }
+            for (const f of Array.isArray(carried) ? carried : []) {
+              const key = `${f.rule}|${f.path}|${f.line}`;
+              if (order[f.severity] === undefined || liveComments.has(f.commentId) || unique.has(key)) continue;
+              unique.set(key, f);
+            }
+            const table = [...unique.values()];
+            const keep = ['severity', 'rule', 'name', 'path', 'line', 'url', 'issue', 'solution', 'plugin', 'commentId'];
+            const pqaData = Buffer.from(JSON.stringify(table.map((f) => Object.fromEntries(keep.map((k) => [k, f[k]]))))).toString('base64');
+            table.sort((a, b) => order[a.severity] - order[b.severity] || a.path.localeCompare(b.path) || a.line - b.line);
+
+            // Plugins touched by this pull request, so clean plugins are listed as passing.
+            const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
+            const plugins = new Set(files.map((f) => pluginRoot(f.filename)).filter(Boolean));
+            table.forEach((f) => plugins.add(f.plugin));
+
+            let body = `${marker}\n## 🧪 PQA Validation – Thunder PluginQualityAdvisor\n\n`;
+            if (plugins.size === 0) {
+              body += 'No Thunder plugin files changed – PQA validation skipped.\n';
+            } else {
+              body += '| Plugin | Result | Violations | Warnings | Suggestions |\n|---|---|---|---|---|\n';
+              for (const p of [...plugins].sort()) {
+                const n = (s) => table.filter((f) => f.plugin === p && f.severity === s).length;
+                const v = n('Violation'), w = n('Warning'), s = n('Suggestion');
+                const result = v ? '❌ Fail' : (w || s) ? '⚠️ Warnings only' : '⚪ No PQA findings';
+                body += `| \`${cell(p)}\` | ${result} | ${v} | ${w} | ${s} |\n`;
+              }
+              if (table.length) {
+                body += '\n| # | Severity | Rule | Location | Issue | Solution |\n|---|---|---|---|---|---|\n';
+                table.forEach((f, i) => {
+                  body += `| ${i + 1} | ${f.severity} | ${f.rule} – ${cell(f.name)} | [\`${cell(f.path)}:${f.line}\`](${f.url}) | ${cell(f.issue)} | ${cell(f.solution)} |\n`;
+                });
+              }
+            }
+            // Copilot's general review findings, separate from the PQA rules.
+            general.sort((a, b) => a.path.localeCompare(b.path) || (a.line || 0) - (b.line || 0));
+            body += '\n## 🤖 Copilot code review – general findings\n\n';
+            if (general.length) {
+              body += '| # | Location | Finding |\n|---|---|---|\n';
+              general.forEach((g, i) => {
+                const loc = g.line ? `${g.path}:${g.line}` : g.path;
+                body += `| ${i + 1} | [\`${cell(loc)}\`](${g.url}) | ${cell(g.text) || '—'} |\n`;
+              });
+              body += '\n<sub>These comments stay inline on the code for discussion.</sub>\n';
+            } else {
+              body += 'No general findings from Copilot code review.\n';
+            }
+
+            const footer = `\n<sub>PQA findings from Copilot code review for commit ${headSha.slice(0, 7)}. `
+              + `Rules: [rdkcentral/ThunderTools PluginQualityAdvisor](https://github.com/rdkcentral/ThunderTools/tree/master/PluginQualityAdvisor).</sub>\n`
+              + `<!-- pqa-data:${pqaData} -->\n`;
+
+            // A table written before findings were stored in the comment cannot be merged; if no PQA inline
+            // comments are left for the same commit, keep it instead of replacing it with an empty table.
+            if (!findings.length && sameCommit && !dataRe.test(existing.body) && existing.body.includes('| Severity |')) {
+              core.info('No PQA inline comments left for this commit; keeping the existing table.');
+              return;
+            }
+
+            // A re-run for an older commit must not overwrite the summary of a newer commit.
+            const { data: currentPull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            if (currentPull.head.sha !== headSha) {
+              core.info(`The pull request has moved on to ${currentPull.head.sha.slice(0, 7)}; not posting the summary for ${headSha.slice(0, 7)}.`);
+              return;
+            }
+
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body: body + footer });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: number, body: body + footer });
+            }
+            core.info(`PQA findings: ${table.length} unique (${duplicates.length} duplicate(s) merged, ${table.length - (findings.length - duplicates.length)} carried from the previous run); plugins: ${[...plugins].join(', ') || 'none'}`);

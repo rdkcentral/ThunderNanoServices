@@ -80,7 +80,7 @@ namespace Plugin {
                 // are leaking...
                 ASSERT( (result == Core::ERROR_CONNECTION_CLOSED) || (result == Core::ERROR_DESTRUCTION_SUCCEEDED));
                 // The process can disappear in the meantime...
-                if (connection != nullptr) {
+                if (connection != NULL) {
                     // But if it did not dissapear in the meantime, forcefully terminate it. Shoot to kill :-)
                     connection->Terminate();
                     connection->Release();

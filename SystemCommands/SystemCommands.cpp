@@ -91,6 +91,7 @@ namespace Plugin {
                     } else {
                         result->ErrorCode = Web::STATUS_OK;
                         result->Message = "OK";
+                        printf("SystemCommands: USB reset done for %s\n", device.c_str());
                     }
                 } else {
                     result->ErrorCode = Web::STATUS_BAD_REQUEST;

@@ -53,8 +53,8 @@ void ProcessMonitor::Deinitialize(PluginHost::IShell* service VARIABLE_IS_NOT_US
 
 string ProcessMonitor::Information() const
 {
-    string emptyString;
-    return emptyString;
+    const char* user = ::getenv("USER");
+    return (user != nullptr ? string(user) : string());
 }
 }
 }
