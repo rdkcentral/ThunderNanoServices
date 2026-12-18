@@ -123,23 +123,28 @@ public:
         Core::Process::Options webpaService(_T("WebPAService"));
 
         // Get the point of entry on Thunder..
-        Core::AdapterIterator interface;
+        string interfaceMAC;
+        string interfaceName;
         if (config.Interface.Value().empty() == false) {
-            Core::AdapterIterator index = Core::AdapterIterator(config.Interface.Value());
+            Core::AdapterIterator index(config.Interface.Value());
             if (IsValidInterface(index) == true) {
-                interface = index;
+                interfaceMAC = index.MACAddress(':');
+                interfaceName = index.Name();
             }
         } else {
-            while (interface.Next() == true) {
-                if (IsValidInterface(interface) == true) {
+            Core::AdapterIterator index;
+            while (index.Next() == true) {
+                if (IsValidInterface(index) == true) {
+                    interfaceMAC = index.MACAddress(':');
+                    interfaceName = index.Name();
                     break;
                 }
             }
         }
 
-        if (interface.IsValid() == true) {
-            _options.Add(_T("-d")).Add(interface.MACAddress(':'));
-            _options.Add(_T("-i")).Add(interface.Name());
+        if (interfaceName.empty() == false) {
+            _options.Add(_T("-d")).Add(interfaceMAC);
+            _options.Add(_T("-i")).Add(interfaceName);
         } else {
             TRACE(Trace::Error, (_T("WebPA: Error in configuring network interface for communication")));
         }
@@ -264,7 +269,7 @@ private:
         return Thunder::Core::infinite;
     }
 
-    inline bool IsValidInterface(Core::AdapterIterator interface) {
+    inline bool IsValidInterface(const Core::AdapterIterator& interface) const {
         return ((interface.IsValid() == true) && interface.IsUp() && (interface.MACAddress(':') != string(NullMACAddress)));
     }
 private:
