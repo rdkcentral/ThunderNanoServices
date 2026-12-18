@@ -383,9 +383,8 @@ static void Measure(const TCHAR info[], const uint8_t patternLength, const uint8
 
 }
 
-static void PrintObject(const JsonObject::Iterator& iterator)
+static void PrintObject(JsonObject::Iterator&& index)
 {
-    JsonObject::Iterator index = iterator;
     while (index.Next() == true) {
         printf("Element [%s]: <%s> = \"%s\"\n",
             index.Label(),
