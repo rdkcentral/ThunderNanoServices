@@ -107,9 +107,10 @@ LD_LIBRARY_PATH="$PREFIX/lib:$PREFIX/lib/thunder:$PREFIX/lib/thunder/plugins" \
     "$PREFIX/bin/Thunder" -f -c "$PREFIX/etc/Thunder/config.json"
 ```
 
-The commands below use the plugin-specific endpoint. The generic `/jsonrpc`
-endpoint routes through the Controller throttle and must not be used for this
-test.
+The commands below use the plugin-specific endpoint, `/jsonrpc/JSONRPCThrottle`.
+Do not use the generic `/jsonrpc` endpoint for this test. A request sent there
+is dispatched inline to the target plugin, so it skips the plugin's throttle
+queue and the plugin's concurrency limit does not apply.
 
 Reset the counters:
 
