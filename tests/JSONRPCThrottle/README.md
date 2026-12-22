@@ -19,7 +19,6 @@ PREFIX="$ROOT/install-throttle-test"
 cmake -S "$ROOT/Thunder" -B "$ROOT/build/Thunder-throttle-test" -G Ninja \
     -DCMAKE_BUILD_TYPE=Debug \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-    -DBUILD_TESTS=ON \
     -DENABLE_TEST_RUNTIME=ON \
     -DTEST_RUNTIME_THREADPOOL_COUNT=8
 cmake --build "$ROOT/build/Thunder-throttle-test" -j"$(nproc)"
