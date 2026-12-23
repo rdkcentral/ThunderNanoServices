@@ -19,9 +19,6 @@
 
 #include "PrivateComRPCTest.h"
 
-#include <chrono>
-#include <thread>
-
 namespace Thunder {
 namespace Plugin {
 
@@ -40,7 +37,10 @@ namespace Plugin {
     }
 
     PrivateComRPCTest::PrivateComRPCTest()
-        : _service(nullptr)
+        : _implementation(nullptr)
+        , _connectionId(0)
+        , _service(nullptr)
+        , _notification(*this)
     {
         Register<JsonObject, JsonObject>(
         _T("processLargeData"),
@@ -60,19 +60,63 @@ namespace Plugin {
     {
         ASSERT(service != nullptr);
         ASSERT(_service == nullptr);
+        ASSERT(_implementation == nullptr);
+        ASSERT(_connectionId == 0);
+
+        string result;
 
         _service = service;
         _service->AddRef();
 
-        return string();
+        _service->Register(&_notification);
+
+        // Spawns PrivateComRPCTestImplementation in its own process when "root.mode" is "Local".
+        _implementation = _service->Root<QualityAssurance::IPrivateComRPC>(_connectionId, 2000, _T("PrivateComRPCTestImplementation"));
+
+        if (_implementation == nullptr) {
+            result = _T("Couldn't create the PrivateComRPCTest implementation");
+        } else if (_connectionId == 0) {
+            // Without a remote connection the implementation lives inside Thunder, so no COM-RPC call
+            // would ever be marshalled and this QA plugin would silently test nothing.
+            result = _T("PrivateComRPCTest must run out-of-process. Check that \"root.mode\" is set in the plugin configuration");
+        }
+
+        return (result);
     }
 
-    void PrivateComRPCTest::Deinitialize(PluginHost::IShell* service)
+    void PrivateComRPCTest::Deinitialize(PluginHost::IShell* service VARIABLE_IS_NOT_USED)
     {
         ASSERT(service == _service);
 
+        _service->Unregister(&_notification);
+
+        if (_implementation != nullptr) {
+            RPC::IRemoteConnection* connection(_service->RemoteConnection(_connectionId));
+
+            VARIABLE_IS_NOT_USED const uint32_t result = _implementation->Release();
+            _implementation = nullptr;
+
+            ASSERT((result == Core::ERROR_CONNECTION_CLOSED) || (result == Core::ERROR_DESTRUCTION_SUCCEEDED));
+
+            if (connection != nullptr) {
+                connection->Terminate();
+                connection->Release();
+            }
+        }
+
         _service->Release();
         _service = nullptr;
+        _connectionId = 0;
+    }
+
+    void PrivateComRPCTest::Deactivated(RPC::IRemoteConnection* connection)
+    {
+        // Can be called on a socket thread, so deactivate on the worker pool.
+        if (_connectionId == connection->Id()) {
+            ASSERT(_service != nullptr);
+
+            Core::IWorkerPool::Instance().Submit(PluginHost::IShell::Job::Create(_service, PluginHost::IShell::DEACTIVATED, PluginHost::IShell::FAILURE));
+        }
     }
 
     string PrivateComRPCTest::Information() const
@@ -80,32 +124,23 @@ namespace Plugin {
         return string();
     }
 
-    Core::hresult PrivateComRPCTest::ProcessLargeData(const string& payload, const uint32_t delayMs, const bool echo, string& response)
-    {
-        if (payload.empty() == true) {
-            return Core::ERROR_BAD_REQUEST;
-        }
-
-        if (delayMs > 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
-        }
-
-        if (echo == true) {
-            response = payload;
-        } else {
-            response.clear();
-        }
-
-        return Core::ERROR_NONE;
-    }
-
     uint32_t PrivateComRPCTest::ProcessLargeData(const JsonObject& parameters, JsonObject& response)
     {
+        if (_implementation == nullptr) {
+            return Core::ERROR_UNAVAILABLE;
+        }
+
         if (parameters.HasLabel(_T("payload")) == false) {
             return Core::ERROR_BAD_REQUEST;
         }
 
         const string payload = parameters[_T("payload")].String();
+
+        // The generated proxy writes a string with a 16-bit length. A longer string would trip an assert in
+        // Debug builds and abort Thunder, so refuse it before it reaches the proxy.
+        if (payload.length() > 0xFFFF) {
+            return Core::ERROR_BAD_REQUEST;
+        }
 
         uint32_t delayMs = 0;
         bool echo = false;
@@ -120,7 +155,7 @@ namespace Plugin {
 
         string result;
 
-        const Core::hresult status = ProcessLargeData(payload, delayMs, echo, result);
+        const Core::hresult status = _implementation->ProcessLargeData(payload, delayMs, echo, result);
 
         if (status != Core::ERROR_NONE) {
             return status;

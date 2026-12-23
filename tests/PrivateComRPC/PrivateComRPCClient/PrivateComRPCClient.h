@@ -32,16 +32,21 @@ namespace Plugin {
             Config()
                 : Core::JSON::Container()
                 , Callsign(_T("PrivateComRPCTest"))
+                , Endpoint()
             {
                 Add(_T("callsign"), &Callsign);
+                Add(_T("endpoint"), &Endpoint);
             }
 
             Config(const Config&) = delete;
             Config& operator=(const Config&) = delete;
 
         public:
-            // Callsign of the plugin implementing QualityAssurance::IPrivateComRPC.
+            // Callsign of the plugin implementing QualityAssurance::IPrivateComRPC. The private endpoint
+            // ignores the class name, it is only passed along as a label in the announce message.
             Core::JSON::String Callsign;
+            // Private COM-RPC endpoint of that plugin (its "communicator" setting). Required.
+            Core::JSON::String Endpoint;
         };
 
         class ProcessLargeDataParams : public Core::JSON::Container {
@@ -106,6 +111,7 @@ namespace Plugin {
     private:
         PluginHost::IShell* _service;
         string _callsign;
+        string _endpoint;
     };
 
 } // namespace Plugin

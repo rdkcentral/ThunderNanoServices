@@ -71,7 +71,9 @@ namespace Tests {
             cfg.ClassName = PRIVATECOMRPCTEST_TEST_CLASSNAME;
             cfg.Locator = PRIVATECOMRPCTEST_TEST_LOCATOR;
             cfg.Resumed = false;
-            cfg.Root.Mode = Plugin::Config::RootConfig::ModeType::LOCAL;
+            // Same setup as the daemon config: the implementation is created through Root<>() and runs
+            // in its own process because "root.mode" is "Local" inside the plugin's configuration block.
+            cfg.Configuration = _T("{\"root\":{\"mode\":\"Local\"}}");
             cfg.Communicator.Null(true);
 
             const uint32_t result = _runtime.Initialize({ cfg }, PRIVATECOMRPCTEST_TEST_PLUGIN_PATH);

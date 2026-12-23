@@ -26,6 +26,13 @@ namespace Plugin {
 
     namespace {
 
+        // The generated COM-RPC proxy writes a string with a 16-bit length, so 65535 is the largest string it
+        // can carry. Anything longer would trip an assert in Debug builds (and abort Thunder), so it is refused here.
+        constexpr size_t MaxTextLength = 0xFFFF;
+
+        // Timeout in ms for opening the private endpoint, acquiring the interface and closing the channel.
+        constexpr uint32_t ConnectTimeout = 2000;
+
         static Metadata<PrivateComRPCClient> metadata(
             // Version
             1, 0, 0,
@@ -41,6 +48,7 @@ namespace Plugin {
     PrivateComRPCClient::PrivateComRPCClient()
         : _service(nullptr)
         , _callsign()
+        , _endpoint()
     {
         Register<ProcessLargeDataParams, ProcessLargeDataResult>(_T("processLargeData"), &PrivateComRPCClient::ProcessLargeData, this);
     }
@@ -64,7 +72,17 @@ namespace Plugin {
         // Fall back to the default callsign if none is configured.
         _callsign = (config.Callsign.IsSet() && (config.Callsign.Value().empty() == false)) ? config.Callsign.Value() : string(_T("PrivateComRPCTest"));
 
-        return string();
+        // The endpoint is required. Falling back to the shell lookup would hide a broken private endpoint,
+        // which is exactly what this plugin is meant to detect.
+        _endpoint = (config.Endpoint.IsSet() == true) ? config.Endpoint.Value() : string();
+
+        string result;
+
+        if (_endpoint.empty() == true) {
+            result = _T("The \"endpoint\" of the private COM-RPC communicator must be configured");
+        }
+
+        return (result);
     }
 
     void PrivateComRPCClient::Deinitialize(PluginHost::IShell* service)
@@ -74,6 +92,7 @@ namespace Plugin {
         _service->Release();
         _service = nullptr;
         _callsign.clear();
+        _endpoint.clear();
     }
 
     string PrivateComRPCClient::Information() const
@@ -84,22 +103,38 @@ namespace Plugin {
     Core::hresult PrivateComRPCClient::ProcessLargeData(const ProcessLargeDataParams& params, ProcessLargeDataResult& response)
     {
         ASSERT(_service != nullptr);
+        ASSERT(_endpoint.empty() == false);
+
+        if (params.Payload.Value().length() > MaxTextLength) {
+            return Core::ERROR_BAD_REQUEST;
+        }
 
         Core::hresult result = Core::ERROR_UNAVAILABLE;
 
-        QualityAssurance::IPrivateComRPC* interface =
-        _service->QueryInterfaceByCallsign<QualityAssurance::IPrivateComRPC>(_callsign);
+        // Connect to the server's private communicator (its "communicator" setting) instead of asking the
+        // Thunder shell for the interface. The connection is made per request, because the endpoint only
+        // exists while the server plugin is activated.
+        Core::ProxyType<RPC::CommunicatorClient> client(Core::ProxyType<RPC::CommunicatorClient>::Create(
+            Core::NodeId(_endpoint.c_str()),
+            Core::ProxyType<Core::IIPCServer>(RPC::WorkerPoolInvokeServer())));
 
-        if (interface != nullptr) {
-            string output;
+        if (client.IsValid() == true) {
+            // The private endpoint ignores the class name and serves the interface by its ID.
+            QualityAssurance::IPrivateComRPC* interface = client->Open<QualityAssurance::IPrivateComRPC>(_callsign, static_cast<uint32_t>(~0), ConnectTimeout);
 
-            result = interface->ProcessLargeData(params.Payload.Value(), params.DelayMs.Value(), params.Echo.Value(), output);
+            if (interface != nullptr) {
+                string output;
 
-            if (result == Core::ERROR_NONE) {
-                response.Response = output;
+                result = interface->ProcessLargeData(params.Payload.Value(), params.DelayMs.Value(), params.Echo.Value(), output);
+
+                if (result == Core::ERROR_NONE) {
+                    response.Response = output;
+                }
+
+                interface->Release();
             }
 
-            interface->Release();
+            client->Close(ConnectTimeout);
         }
 
         return result;

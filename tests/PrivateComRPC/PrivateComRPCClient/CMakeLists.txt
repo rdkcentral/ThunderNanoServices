@@ -60,4 +60,15 @@ set(PLUGIN_PRIVATECOMRPCCLIENT_RESUMED false CACHE BOOL
 set(PLUGIN_PRIVATECOMRPCCLIENT_SERVER_CALLSIGN "PrivateComRPCTest" CACHE STRING
     "Callsign of the plugin providing IPrivateComRPC that PrivateComRPCClient connects to")
 
+# The client connects to the server's private COM-RPC communicator, so by default it uses the same
+# endpoint as the server (PLUGIN_PRIVATECOMRPCTEST_COMMUNICATOR, defined by the parent CMakeLists.txt).
+if(DEFINED PLUGIN_PRIVATECOMRPCTEST_COMMUNICATOR)
+    set(_PRIVATECOMRPC_DEFAULT_ENDPOINT "${PLUGIN_PRIVATECOMRPCTEST_COMMUNICATOR}")
+else()
+    set(_PRIVATECOMRPC_DEFAULT_ENDPOINT "/tmp/privatecomrpctest")
+endif()
+
+set(PLUGIN_PRIVATECOMRPCCLIENT_ENDPOINT "${_PRIVATECOMRPC_DEFAULT_ENDPOINT}" CACHE STRING
+    "Private COM-RPC endpoint PrivateComRPCClient connects to. Must match PLUGIN_PRIVATECOMRPCTEST_COMMUNICATOR")
+
 write_config()

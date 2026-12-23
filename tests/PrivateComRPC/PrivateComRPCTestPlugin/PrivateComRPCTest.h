@@ -25,7 +25,43 @@
 namespace Thunder {
 namespace Plugin {
 
-    class PrivateComRPCTest : public PluginHost::IPlugin, public PluginHost::JSONRPC, public QualityAssurance::IPrivateComRPC {
+    // Thin plugin shell. The IPrivateComRPC implementation (PrivateComRPCTestImplementation) is created through
+    // _service->Root<>() so that it runs in its own process when "root.mode" is "Local". The shell exposes the
+    // implementation through INTERFACE_AGGREGATE, which is what the private COM-RPC endpoint hands out.
+    class PrivateComRPCTest : public PluginHost::IPlugin, public PluginHost::JSONRPC {
+    private:
+        class Notification : public RPC::IRemoteConnection::INotification {
+        public:
+            Notification() = delete;
+            Notification(const Notification&) = delete;
+            Notification& operator=(const Notification&) = delete;
+
+            explicit Notification(PrivateComRPCTest& parent)
+                : _parent(parent)
+            {
+            }
+            ~Notification() override = default;
+
+        public:
+            void Activated(RPC::IRemoteConnection* /* connection */) override
+            {
+            }
+            void Deactivated(RPC::IRemoteConnection* connection) override
+            {
+                _parent.Deactivated(connection);
+            }
+            void Terminated(RPC::IRemoteConnection* /* connection */) override
+            {
+            }
+
+            BEGIN_INTERFACE_MAP(Notification)
+            INTERFACE_ENTRY(RPC::IRemoteConnection::INotification)
+            END_INTERFACE_MAP
+
+        private:
+            PrivateComRPCTest& _parent;
+        };
+
     private:
         PrivateComRPCTest(const PrivateComRPCTest&) = delete;
         PrivateComRPCTest& operator=(const PrivateComRPCTest&) = delete;
@@ -37,7 +73,7 @@ namespace Plugin {
         BEGIN_INTERFACE_MAP(PrivateComRPCTest)
         INTERFACE_ENTRY(PluginHost::IPlugin)
         INTERFACE_ENTRY(PluginHost::IDispatcher)
-        INTERFACE_ENTRY(QualityAssurance::IPrivateComRPC)
+        INTERFACE_AGGREGATE(QualityAssurance::IPrivateComRPC, _implementation)
         END_INTERFACE_MAP
 
     public:
@@ -46,14 +82,16 @@ namespace Plugin {
         void Deinitialize(PluginHost::IShell* service) override;
         string Information() const override;
 
-        // QualityAssurance::IPrivateComRPC overrides.
-        Core::hresult ProcessLargeData(const string& payload, const uint32_t delayMs, const bool echo, string& response /* @out */) override;
-
     private:
+        // Direct JSON-RPC method (PrivateComRPCTest.processLargeData). Forwards to the implementation.
         uint32_t ProcessLargeData(const JsonObject& parameters, JsonObject& response);
+        void Deactivated(RPC::IRemoteConnection* connection);
 
     private:
+        QualityAssurance::IPrivateComRPC* _implementation;
+        uint32_t _connectionId;
         PluginHost::IShell* _service;
+        Core::SinkType<Notification> _notification;
     };
 
 } // namespace Plugin

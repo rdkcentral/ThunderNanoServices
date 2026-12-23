@@ -3,3 +3,4 @@ resumed = "@PLUGIN_PRIVATECOMRPCCLIENT_RESUMED@"
 
 configuration = JSON()
 configuration.add("callsign", "@PLUGIN_PRIVATECOMRPCCLIENT_SERVER_CALLSIGN@")
+configuration.add("endpoint", "@PLUGIN_PRIVATECOMRPCCLIENT_ENDPOINT@")
