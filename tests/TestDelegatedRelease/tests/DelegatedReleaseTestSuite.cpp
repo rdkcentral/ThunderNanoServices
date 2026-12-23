@@ -104,7 +104,10 @@ namespace Tests {
             plugin.ClassName = ClassName;
             plugin.Locator = Locator;
             plugin.StartMode = Plugin::Configuration::startmode::ACTIVATED;
-            plugin.Root.Mode = Plugin::Config::RootConfig::ModeType::LOCAL;
+            // Same setup as the installed plugin config: "root" lives inside the plugin's configuration block
+            // and is read by the plugin's own Root<>() call, which spawns the implementation process. A
+            // host-level Root.Mode would run the whole plugin in the child and bypass that path.
+            plugin.Configuration = _T("{\"root\":{\"mode\":\"Local\"}}");
             return plugin;
         }
     }

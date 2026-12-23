@@ -26,11 +26,12 @@ find_package(CompileSettingsDebug CONFIG REQUIRED)
 
 set(PLUGIN_TESTDELEGATEDRELEASE_STARTMODE "Deactivated" CACHE STRING "Startup mode of the TestDelegatedRelease plugin")
 set(PLUGIN_TESTDELEGATEDRELEASE_RESUMED false CACHE BOOL "Start TestDelegatedRelease in resumed state")
-set(PLUGIN_TESTDELEGATEDRELEASE_MODE "Local" CACHE STRING "Controls whether TestDelegatedRelease runs in its own process")
+set(PLUGIN_TESTDELEGATEDRELEASE_MODE "Local" CACHE STRING "Root mode of the TestDelegatedRelease implementation. Must stay Local: the plugin refuses to activate when the implementation would run inside Thunder")
 
 add_library(${MODULE_NAME} SHARED
     Module.cpp
     TestDelegatedRelease.cpp
+    TestDelegatedReleaseImplementation.cpp
 )
 
 set_target_properties(${MODULE_NAME} PROPERTIES

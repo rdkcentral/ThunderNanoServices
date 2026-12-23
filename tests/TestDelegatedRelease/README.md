@@ -5,7 +5,16 @@ out-of-process plugin channel when that channel is closed.
 
 ## What Is Tested
 
-`TestDelegatedRelease` exposes these QA interfaces:
+`TestDelegatedRelease` is a thin plugin shell. It spawns
+`TestDelegatedReleaseImplementation` through `Root<>()`, so the implementation
+runs in its own process, and it exposes the implementation's QA interface
+through `INTERFACE_AGGREGATE`. The spawned process is the holder of the peer
+references; the test process (Thunder) owns the peers.
+
+The plugin refuses to activate if the implementation would run inside Thunder,
+so an in-process run cannot pass silently.
+
+The interfaces are:
 
 - `ITestDelegatedRelease::Ping()` checks COM-RPC connectivity and returns
   `0x12345678`.
@@ -21,10 +30,13 @@ the plugin lifecycle; `Ping()` and `HoldPeer()` are COM-RPC calls.
 
 - Build and install ThunderInterfaces so the QA proxy/stub code is available.
 - Build with Ninja, GTest, and `thunder_test_support` available.
-- Run the plugin out of process. The plugin root mode must be `Local`.
+- The implementation must run out of process: `root.mode` must be `Local`
+  inside the plugin's `configuration` block (the installed
+  `TestDelegatedRelease.json` already has this).
 
 Do not use in-process mode for this test. Delegated release is exercised when
-the OOP COM-RPC channel closes.
+the OOP COM-RPC channel closes; with any other mode the plugin fails to
+activate with a clear error instead of running without testing anything.
 
 ## Build
 
@@ -44,7 +56,7 @@ The build must produce:
 - `libThunderTestDelegatedRelease.so`
 - `TestDelegatedReleaseIntegrationTests`
 - the generated QA proxy/stub library
-- `TestDelegatedRelease.json` with the plugin root mode set to `Local`
+- `TestDelegatedRelease.json` with `configuration.root.mode` set to `Local`
 
 If CMake reports that GTest or `thunder_test_support` is unavailable, the
 integration test target is skipped. Install or build those dependencies and
@@ -74,8 +86,9 @@ find build/ThunderNanoServices -type f \
     -name TestDelegatedReleaseIntegrationTests -executable
 ```
 
-The test runtime configures the plugin as `Local`, starts it out of process,
-and supplies the generated proxy/stub directory through `LD_LIBRARY_PATH`.
+The test runtime gives the plugin the same `configuration.root.mode = Local`
+as the installed config, so the plugin spawns its implementation out of
+process, and supplies the generated proxy/stub directory through `LD_LIBRARY_PATH`.
 No manually started Thunder daemon or Python test script is required for this
 repository integration test.
 
@@ -114,7 +127,8 @@ For a passing run:
   during CMake configuration.
 - **The plugin cannot load:** check the installed plugin, proxy/stub library,
   and `LD_LIBRARY_PATH`.
-- **The peer is not released:** verify the plugin is configured with `Local`
-  mode and that the test deactivates the plugin after `HoldPeer()` succeeds.
+- **The plugin fails to activate with "must run out-of-process":**
+  `configuration.root.mode` is missing or not `Local`.
+- **The peer is not released:** verify that the test deactivates the plugin after `HoldPeer()` succeeds.
 - **Only JSON-RPC is being used:** JSON-RPC cannot transport the peer interface;
   use the generated COM-RPC proxy/stub code.
