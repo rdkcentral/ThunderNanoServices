@@ -182,7 +182,7 @@ Expected: success, all 65535 bytes come back. This is the largest size the 16-bi
 
 ## TC-07: Payload above the 16-bit limit (65536 bytes)
 
-COM-RPC text uses a 16-bit length. In a Debug build, serializing 65536 bytes hits an assert and aborts the process. Both plugins therefore reject payloads over 65535 bytes before they reach COM-RPC.
+COM-RPC text uses a 16-bit length. In a Debug build, 65535 bytes is the largest size a call can carry. Both plugins therefore return `ERROR_BAD_REQUEST` for larger payloads before they reach COM-RPC.
 
 ```bash
 PAYLOAD=$(head -c 65536 /dev/zero | tr '\0' 'C'); curl -s http://127.0.0.1:55555/jsonrpc -H 'Content-Type: application/json' -d "$(printf '{"jsonrpc":"2.0","id":7,"method":"PrivateComRPCClient.processLargeData","params":{"payload":"%s","delayMs":0,"echo":true}}' "$PAYLOAD")"
@@ -259,7 +259,7 @@ Recommended sizes: 0, small, 32 KB, 65535, 65536 bytes. 65536 is rejected by the
 
 Python only calls `PrivateComRPCClient.processLargeData` over JSON-RPC. It does not create a communicator, generate proxies or manage interface lifetimes.
 
-## 9. GTest suite (server only)
+## 9. GTest suite
 
 With `-DPRIVATECOMRPCTEST_TESTS=ON` the binary is built at:
 
@@ -267,7 +267,19 @@ With `-DPRIVATECOMRPCTEST_TESTS=ON` the binary is built at:
 build/ThunderNanoServices/tests/PrivateComRPC/PrivateComRPCTestPlugin/tests/PrivateComRPCTestIntegrationTests
 ```
 
-It has 5 tests (interface available, small payload, 60 KB payload, delayed 60 KB payload, echo off). The fixture sets `configuration.root.mode = Local`, so the implementation runs out-of-process. The tests obtain the interface by callsign, not through the private endpoint, so the suite does not cover the endpoint itself. Use the curl flow above (TC-12) for that.
+The fixture sets `configuration.root.mode = Local` (implementation runs out-of-process) and an explicit private endpoint, `/tmp/privatecomrpctest-gtest`. Each test connects to that endpoint with `RPC::CommunicatorClient`, the same way the client plugin does.
+
+| Test | What it checks |
+| ---- | -------------- |
+| `InterfaceIsAvailableThroughPrivateEndpoint` | `IPrivateComRPC` can be opened on the private endpoint |
+| `OutOfProcessInterfaceIsAvailableByCallsign` | The regular callsign lookup also works (master communicator, not the endpoint) |
+| `SmallPayloadIsProcessedThroughPrivateEndpoint` | Small echo round trip |
+| `LargePayloadIsProcessed` | 60 KB echo |
+| `DelayedLargePayloadIsProcessed` | 60 KB with a 2 s delay |
+| `PayloadCanBeProcessedWithoutEcho` | Echo off returns an empty response |
+| `EndpointIsClosedAfterDeactivateAndReopenedAfterActivate` | After deactivation a new connection fails; after reactivation it works again (runs last) |
+
+Because the implementation runs in a `ThunderPlugin` child process, `ctest` needs `ThunderPlugin` on `PATH` and the QA proxystubs available. The test `ENVIRONMENT` sets both, and the proxystub path is also passed to the runtime.
 
 ---
 
@@ -324,8 +336,8 @@ tests/PrivateComRPC/
 
 Both plugins use the standard Thunder module declaration (`MODULE_NAME_DECLARATION(BUILD_REFERENCE)`); module names are `Plugin_PrivateComRPCTest` and `Plugin_PrivateComRPCClient`.
 
-## Known limits
+## Notes
 
-- Payloads are limited to 65535 bytes by the 16-bit text length of COM-RPC.
+- Payloads can be up to 65535 bytes (16-bit text length of COM-RPC).
 - The client opens one connection per request.
-- The GTests cover only the server side.
+- The GTests cover the server through the private endpoint. The client plugin and JSON-RPC are covered by the curl cases above.

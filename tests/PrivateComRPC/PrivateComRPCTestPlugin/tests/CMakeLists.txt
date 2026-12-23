@@ -18,8 +18,11 @@
 # ==========================================================================
 # PrivateComRPCTestIntegrationTests
 #
-# GTest suite that exercises IPrivateComRPC via the private COM-RPC
-# communicator exposed by the PrivateComRPCTest plugin.
+# GTest suite that exercises IPrivateComRPC by connecting an
+# RPC::CommunicatorClient to the private COM-RPC endpoint opened by the
+# PrivateComRPCTest plugin (an explicit path, see PRIVATECOMRPCTEST_TEST_ENDPOINT).
+# The plugin implementation runs out-of-process, so ThunderPlugin must be on PATH
+# and the QA proxystubs must be loadable (both are set in the test ENVIRONMENT).
 # The PrivateComRPCTest plugin shared library must be present on the library
 # search path (or installed) for the tests to activate the plugin at runtime.
 # ==========================================================================
@@ -54,6 +57,8 @@ target_compile_definitions(${TARGET}
         PRIVATECOMRPCTEST_TEST_CLASSNAME="PrivateComRPCTest"
         PRIVATECOMRPCTEST_TEST_LOCATOR="$<TARGET_FILE_NAME:${MODULE_NAME}>"
         PRIVATECOMRPCTEST_TEST_PLUGIN_PATH="$<TARGET_FILE_DIR:${MODULE_NAME}>"
+        PRIVATECOMRPCTEST_TEST_PROXYSTUB_PATH="${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/${STORAGE_DIRECTORY}/proxystubs"
+        PRIVATECOMRPCTEST_TEST_ENDPOINT="/tmp/privatecomrpctest-gtest"
 )
 
 if(BUILD_REFERENCE)
@@ -79,5 +84,5 @@ add_test(NAME ${TARGET} COMMAND ${TARGET})
 
 set_tests_properties(${TARGET} PROPERTIES
     ENVIRONMENT
-        "LD_LIBRARY_PATH=${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}:$<TARGET_FILE_DIR:${MODULE_NAME}>:$ENV{LD_LIBRARY_PATH}"
+        "PATH=${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}:$ENV{PATH};LD_LIBRARY_PATH=${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}:${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/${STORAGE_DIRECTORY}/proxystubs:$<TARGET_FILE_DIR:${MODULE_NAME}>:$ENV{LD_LIBRARY_PATH}"
 )
